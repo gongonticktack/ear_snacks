@@ -1,5 +1,50 @@
 // 仕組みを基礎から（ITAIST） — Cloudflare Worker
 // 静的アセット配信 + /api/episodes を Supabase REST へプロキシする
+// + /audio/<file> で muse.ai 上の音声を同一オリジン経由で中継する
+//   （ブラウザから muse.ai へ直接アクセスすると再生エラーになるため、
+//     Range リクエストを転送して Worker 経由で配信する）
+
+const MEDIA_BASE =
+  "https://muse.ai/podcasts/media/1348389855035184/f5b976a3-34bb-4203-99e6-287bc402ce67/";
+const AUDIO_FILE_RE =
+  /^ep-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.mp3$/;
+
+async function handleAudio(request, file) {
+  if (!AUDIO_FILE_RE.test(file)) {
+    return json({ error: "not_found" }, 404);
+  }
+  const headers = {};
+  const range = request.headers.get("range");
+  if (range) headers.range = range;
+  const ifRange = request.headers.get("if-range");
+  if (ifRange) headers["if-range"] = ifRange;
+  let upstream;
+  try {
+    upstream = await fetch(MEDIA_BASE + file, {
+      method: request.method,
+      headers,
+    });
+  } catch (e) {
+    return json({ error: "upstream_unreachable" }, 502);
+  }
+  const out = new Headers();
+  for (const h of [
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "etag",
+    "last-modified",
+  ]) {
+    const v = upstream.headers.get(h);
+    if (v) out.set(h, v);
+  }
+  out.set("cache-control", "public, max-age=86400");
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers: out,
+  });
+}
 
 const SUPABASE_URL = "https://ngsfugndmboqquyksnwr.supabase.co";
 const SUPABASE_KEY =
@@ -47,6 +92,13 @@ export default {
         return handleEpisodes();
       }
       return json({ error: "not_found" }, 404);
+    }
+
+    if (
+      url.pathname.startsWith("/audio/") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      return handleAudio(request, url.pathname.slice("/audio/".length));
     }
 
     return env.ASSETS.fetch(request);

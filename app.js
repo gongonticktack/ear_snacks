@@ -336,7 +336,18 @@ function buildCard(ep) {
     const audio = document.createElement("audio");
     audio.controls = true;
     audio.preload = "none";
-    audio.src = ep.audio_url;
+    // muse.ai への直接アクセスはブラウザで再生エラーになることがあるため、
+    // 同一オリジンの Worker プロキシ（/audio/<file>）経由で再生する。
+    // プロキシ側で失敗した場合のみ、元の URL へ1回だけフォールバックする。
+    const file = ep.audio_url.split("/").pop();
+    audio.src = "/audio/" + file;
+    let fellBack = false;
+    audio.addEventListener("error", () => {
+      if (!fellBack) {
+        fellBack = true;
+        audio.src = ep.audio_url;
+      }
+    });
     audio.className = "card-audio";
     card.appendChild(audio);
   }
